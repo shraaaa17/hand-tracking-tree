@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gesture Christmas Tree</title>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,700&display=swap" rel="stylesheet">
+<style>
+  :root { --night:#0a1630; --pine:#2f8f5b; --gold:#ffd27a; --snow:#eef3ff; }
+  html,body { margin:0; height:100%; background:radial-gradient(ellipse at 50% 120%, #1c3263, var(--night) 70%); color:var(--snow); font-family:"Fraunces", Georgia, serif; overflow:hidden; }
+  canvas#scene { position:fixed; inset:0; }
+  #cam { position:fixed; right:16px; bottom:16px; width:180px; border-radius:12px; transform:scaleX(-1); opacity:.55; border:1px solid #ffffff33; }
+  #panel { position:fixed; left:20px; top:18px; max-width:340px; }
+  h1 { font-size:1.6rem; margin:0 0 .4rem; font-weight:700; color:var(--gold); }
+  #step { font-size:1.05rem; line-height:1.5; margin:0 0 .6rem; }
+  #hint { font-size:.85rem; opacity:.7; line-height:1.5; }
+  #gesture { margin-top:.6rem; font-size:.9rem; color:var(--gold); }
+  button { font:inherit; background:var(--gold); color:var(--night); border:0; border-radius:20px; padding:.5rem 1rem; cursor:pointer; margin-top:.5rem; }
+  button:focus-visible { outline:2px solid var(--snow); outline-offset:3px; }
+</style>
+</head>
+<body>
+<canvas id="scene"></canvas>
+<video id="cam" autoplay playsinline muted></video>
+<div id="panel">
+  <h1>Make a tree with your hand</h1>
+  <p id="step">Show an open palm to the camera to grow the tree.</p>
+  <div id="hint">Loading hand tracking… (mouse works too: hold F to form, drag in circles for lights, click to hang ornaments, press S for the star)</div>
+  <div id="gesture"></div>
+  <button id="reset">Start over</button>
+</div>
+
+<script type="module">
+const cv = document.getElementById('scene'), ctx = cv.getContext('2d');
+const video = document.getElementById('cam');
+const stepEl = document.getElementById('step'), hintEl = document.getElementById('hint'), gEl = document.getElementById('gesture');
+let W, H;
+function resize(){ W = cv.width = innerWidth; H = cv.height = innerHeight; buildTargets(); }
+
+// ---------- Tree state ----------
+const N = 700;
+let parts = [], form = 0, lights = 0, ornaments = [], star = 0, snow = [];
+const COLORS = ['#ff5a5a','#ffd27a','#6ad1ff','#b98bff','#7dffb0'];
+
+function buildTargets(){
+  const cx = W/2, top = H*0.16, bottom = H*0.82, maxR = Math.min(W*0.28, (bottom-top)*0.42);
+  parts.forEach((p,i)=>{
+    const t = i/N;                          // 0 top -> 1 bottom
+    const y = top + t*(bottom-top);
+    const r = maxR*t*(0.75+0.25*Math.random());
+    const a = i*2.39996;                    // golden-angle spiral
+    p.tx = cx + Math.cos(a)*r; p.ty = y; p.depth = Math.sin(a);
+  });
+  tree.cx = cx; tree.top = top; tree.bottom = bottom; tree.r = maxR;
+}
+const tree = {};
+function initParts(){
+  parts = Array.from({length:N}, (_,i)=>({
+    sx: Math.random()*innerWidth, sy: Math.random()*innerHeight,
+    bulb: i%5===0, color: COLORS[i%COLORS.length], phase: Math.random()*6.28, order: Math.random()
+  }));
+}
+function reset(){ form=0; lights=0; ornaments=[]; star=0; snow=[]; swirlAcc=0; initParts(); buildTargets(); }
+document.getElementById('reset').onclick = reset;
+
+// ---------- Gesture input (shared by hand + mouse) ----------
+let pointer = null, trail = [], swirlAcc = 0, wasPinch = false;
+function feedSwirl(x,y){
+  trail.push({x,y}); if (trail.length > 24) trail.shift();
+  if (trail.length < 8) return;
+  const c = trail.reduce((s,p)=>({x:s.x+p.x/trail.length, y:s.y+p.y/trail.length}),{x:0,y:0});
+  const a = trail.at(-1), b = trail.at(-2);
+  let d = Math.atan2(a.y-c.y,a.x-c.x) - Math.atan2(b.y-c.y,b.x-c.x);
+  if (d > Math.PI) d -= 2*Math.PI; if (d < -Math.PI) d += 2*Math.PI;
+  const rad = Math.hypot(a.x-c.x, a.y-c.y);
+  if (rad > 20) swirlAcc += Math.abs(d);
+}
+function pinchAt(x,y){
+  if (form < 0.95) return;
+  // snap ornament inside the cone
+  const t = Math.min(Math.max((y-tree.top)/(tree.bottom-tree.top),0.1),1);
+  const half = tree.r*t*0.9;
+  ornaments.push({ x: Math.min(Math.max(x, tree.cx-half), tree.cx+half), y: tree.top+t*(tree.bottom-tree.top), c: COLORS[ornaments.length%COLORS.length], s:0 });
+}
+function applyGesture(g, x, y){
+  gEl.textContent = g ? 'Seeing: ' + g : '';
+  if (g === 'open palm') form = Math.min(1, form + 0.012);
+  if (g === 'pointing' && form > 0.95) feedSwirl(x,y); else if (g !== 'pointing') trail = [];
+  const pinching = g === 'pinch';
+  if (pinching && !wasPinch) pinchAt(x,y);
+  wasPinch = pinching;
+  if (g === 'fist' && lights > 0.6) star = Math.min(1, star + 0.03);
+}
+
+// ---------- Mouse / keyboard fallback ----------
+let keyForm = false, mouseDown = false, dragDist = 0;
+addEventListener('keydown', e => { if (e.key==='f'||e.key==='F') keyForm = true; if ((e.key==='s'||e.key==='S') && lights>0.6) star = Math.max(star,0.01); });
+addEventListener('keyup', e => { if (e.key==='f'||e.key==='F') keyForm = false; });
+cv.addEventListener('pointerdown', e => { mouseDown = true; dragDist = 0; trail = []; });
+cv.addEventListener('pointermove', e => { pointer = {x:e.clientX, y:e.clientY}; if (mouseDown && form>0.95){ dragDist++; feedSwirl(e.clientX,e.clientY);} });
+cv.addEventListener('pointerup', e => { mouseDown = false; if (dragDist < 4) pinchAt(e.clientX, e.clientY); });
+
+// ---------- Hand tracking (MediaPipe) ----------
+let landmarker = null, handPt = null;
+async function startHands(){
+  try {
+    const { HandLandmarker, FilesetResolver } = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs');
+    const fs = await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
+    landmarker = await HandLandmarker.createFromOptions(fs, {
+      baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task', delegate: 'GPU' },
+      runningMode: 'VIDEO', numHands: 1
+    });
+    video.srcObject = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } });
+    hintEl.textContent = 'Open palm = grow tree · point & swirl your index finger = lights · pinch = hang ornament · fist = star';
+  } catch (err) {
+    console.error(err);
+    hintEl.textContent = 'Camera or hand tracking unavailable, so using mouse: hold F to form, drag in circles for lights, click to hang ornaments, press S for the star.';
+  }
+}
+function classify(lm){
+  const up = (tip,pip) => lm[tip].y < lm[pip].y;
+  const idx = up(8,6), mid = up(12,10), ring = up(16,14), pinky = up(20,18);
+  const pinch = Math.hypot(lm[4].x-lm[8].x, lm[4].y-lm[8].y) < 0.05;
+  if (pinch) return 'pinch';
+  if (idx && mid && ring && pinky) return 'open palm';
+  if (idx && !mid && !ring && !pinky) return 'pointing';
+  if (!idx && !mid && !ring && !pinky) return 'fist';
+  return '';
+}
+function readHand(){
+  if (!landmarker || video.readyState < 2) return null;
+  const r = landmarker.detectForVideo(video, performance.now());
+  if (!r.landmarks?.length) return { g:'' };
+  const lm = r.landmarks[0];
+  const x = (1 - lm[8].x) * W, y = lm[8].y * H;   // mirrored index fingertip
+  return { g: classify(lm), x, y };
+}
+
+// ---------- Render ----------
+const ease = t => t<.5 ? 4*t*t*t : 1-Math.pow(-2*t+2,3)/2;
+function drawStar(x,y,r,a){
+  ctx.save(); ctx.translate(x,y); ctx.globalAlpha=a; ctx.fillStyle='#ffd27a'; ctx.shadowColor='#ffd27a'; ctx.shadowBlur=30;
+  ctx.beginPath(); for(let i=0;i<10;i++){ const rr=i%2?r*0.45:r, an=i*Math.PI/5-Math.PI/2; ctx.lineTo(Math.cos(an)*rr,Math.sin(an)*rr);} ctx.fill(); ctx.restore();
+}
+function frame(now){
+  const hand = readHand();
+  if (hand) applyGesture(hand.g, hand.x, hand.y);
+  else if (!landmarker) applyGesture(keyForm ? 'open palm' : '', 0, 0);
+  if (keyForm) form = Math.min(1, form + 0.012);
+  lights += (Math.min(1, swirlAcc/(4*Math.PI)) - lights) * 0.08;   // two full circles = all lights
+  if (star > 0 && star < 1) star = Math.min(1, star + 0.02);
+
+  ctx.clearRect(0,0,W,H);
+  const f = ease(form), time = now/1000;
+  for (const p of parts){
+    const x = p.sx + (p.tx - p.sx)*f, y = p.sy + (p.ty - p.sy)*f;
+    if (p.bulb && lights > p.order && form > 0.95){
+      const tw = 0.6 + 0.4*Math.sin(time*3 + p.phase);
+      ctx.fillStyle = p.color; ctx.shadowColor = p.color; ctx.shadowBlur = 14*tw;
+      ctx.beginPath(); ctx.arc(x,y,3.2,0,6.28); ctx.fill(); ctx.shadowBlur = 0;
+    } else {
+      ctx.fillStyle = `hsla(${140+p.depth*12},55%,${38+p.depth*14}%,${0.4+0.6*f})`;
+      ctx.beginPath(); ctx.arc(x,y,2.2,0,6.28); ctx.fill();
+    }
+  }
+  if (form > 0.95){                                   // trunk
+    ctx.fillStyle = '#6b4226'; ctx.fillRect(tree.cx-14, tree.bottom+4, 28, H*0.06);
+  }
+  for (const o of ornaments){
+    o.s = Math.min(1, o.s + 0.08);
+    ctx.fillStyle = o.c; ctx.shadowColor = o.c; ctx.shadowBlur = 10;
+    ctx.beginPath(); ctx.arc(o.x, o.y, 9*o.s, 0, 6.28); ctx.fill(); ctx.shadowBlur = 0;
+    ctx.fillStyle = '#ffffff99'; ctx.beginPath(); ctx.arc(o.x-3, o.y-3, 2.5*o.s, 0, 6.28); ctx.fill();
+  }
+  if (star > 0){
+    drawStar(tree.cx, tree.top - 18, 26, star);
+    if (snow.length < 160) snow.push({x:Math.random()*W, y:-5, v:0.5+Math.random()*1.2});
+    ctx.fillStyle = '#eef3ff';
+    for (const s of snow){ s.y += s.v; s.x += Math.sin(time + s.v*5)*0.4; if (s.y > H) s.y = -5; ctx.beginPath(); ctx.arc(s.x,s.y,1.8,0,6.28); ctx.fill(); }
+    ctx.globalAlpha = star; ctx.fillStyle = '#ffd27a'; ctx.textAlign = 'center';
+    ctx.font = '700 ' + Math.max(28, W*0.045) + 'px Fraunces, Georgia, serif';
+    ctx.fillText('Merry Christmas', W/2, H*0.95); ctx.globalAlpha = 1;
+  }
+  if (hand && hand.g){ ctx.strokeStyle = '#ffd27a88'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(hand.x, hand.y, 12, 0, 6.28); ctx.stroke(); }
+
+  stepEl.textContent =
+    form < 0.95 ? `Show an open palm to grow the tree (${Math.round(form*100)}%).` :
+    lights < 0.95 ? `Point with one finger and swirl it in circles to switch on the lights (${Math.round(lights*100)}%).` :
+    star < 1 ? `Pinch to hang ornaments (${ornaments.length} so far), then make a fist for the star.` :
+    'Your tree is ready. Keep pinching to add more ornaments.';
+  requestAnimationFrame(frame);
+}
+
+addEventListener('resize', resize);
+initParts(); resize(); startHands(); requestAnimationFrame(frame);
+</script>
+</body>
+</html>
